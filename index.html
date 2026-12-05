@@ -53,25 +53,7 @@
              onerror="this.src='https://placehold.co/120x120/0284c7/ffffff?text=SMA+IT'"
              alt="Logo SMA IT Harapan Mulia" class="w-20 h-20 object-contain mx-auto mb-3 drop-shadow-sm">
         <h1 class="text-2xl font-bold text-sky-700">SMA IT Harapan Mulia</h1>
-        <p class="text-sm text-slate-500 mt-1">Sistem Ujian Berbasis Komputer (Firebase)</p>
-      </div>
-
-      <!-- BANNER INFO MODE PRATINJAU -->
-      <div id="banner-demo-mode" class="mb-5 bg-sky-50 border border-sky-200 rounded-xl p-3.5 text-xs text-sky-900 space-y-2">
-        <div class="font-bold flex items-center gap-1.5 text-sky-800">
-          <span>🧪</span> Mode Pratinjau Aktif (Simulasi Firestore)
-        </div>
-        <p class="text-slate-600 leading-relaxed">
-          Karena <code class="bg-white px-1 rounded border">firebaseConfig</code> belum diisi kunci proyek asli, pratinjau ini berjalan dengan simulasi data penuh. Klik tombol cepat di bawah untuk mencoba:
-        </p>
-        <div class="grid grid-cols-2 gap-2 pt-1">
-          <button type="button" onclick="isiLoginDemo('admin', 'admin123')" class="bg-sky-600 hover:bg-sky-700 text-white font-bold py-1.5 px-2.5 rounded-lg transition">
-            Demo Admin / Guru
-          </button>
-          <button type="button" onclick="isiLoginDemo('0091234567', '12345')" class="bg-teal-600 hover:bg-teal-700 text-white font-bold py-1.5 px-2.5 rounded-lg transition">
-            Demo Siswa (10A)
-          </button>
-        </div>
+        <p class="text-sm text-slate-500 mt-1">Sistem Ujian Berbasis Komputer</p>
       </div>
 
       <form onsubmit="handleLogin(event)" class="space-y-4">
@@ -1837,12 +1819,6 @@
         showLoading(false);
         tampilPesan('Gagal memproses/mengunggah gambar: ' + err.message, 'error');
       }
-    }
-
-    function isiLoginDemo(user, pass) {
-      document.getElementById('login-username').value = user;
-      document.getElementById('login-password').value = pass;
-      handleLogin(new Event('submit'));
     }
 
     function tampilPesan(pesan, tipe = 'info', judulCustom = '', callbackTutup = null) {
