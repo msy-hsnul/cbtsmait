@@ -53,7 +53,7 @@
              onerror="this.src='https://placehold.co/120x120/0284c7/ffffff?text=SMA+IT'"
              alt="Logo SMA IT Harapan Mulia" class="w-20 h-20 object-contain mx-auto mb-3 drop-shadow-sm">
         <h1 class="text-2xl font-bold text-sky-700">SMA IT Harapan Mulia</h1>
-        <p class="text-sm text-slate-500 mt-1">Sistem Ujian Berbasis Komputer</p>
+        <p class="text-sm text-slate-500 mt-1">Sistem Ujian Berbasis Komputer (Firebase)</p>
       </div>
 
       <form onsubmit="handleLogin(event)" class="space-y-4">
@@ -974,7 +974,7 @@
 
     // === LETAK KONFIGURASI FIREBASE ===
     const firebaseConfig = {
-		apiKey: "AIzaSyAX2tBWIhn1-XvgaMoHCcUe-BHy4RO0UbA",
+     	apiKey: "AIzaSyAX2tBWIhn1-XvgaMoHCcUe-BHy4RO0UbA",
 		authDomain: "cbtsmait.firebaseapp.com",
 		projectId: "cbtsmait",
 		storageBucket: "cbtsmait.firebasestorage.app",
@@ -2655,6 +2655,7 @@
         return tampilPesan('Token ujian tidak sesuai.', 'error', 'Token Salah');
       }
       document.getElementById('modal-token-cbt').classList.add('hidden-view');
+      masukLayarPenuh();
       lanjutMuatSoalUjian(ujian);
     }
 
@@ -2666,12 +2667,16 @@
         document.getElementById('modal-token-cbt').classList.remove('hidden-view');
         return;
       }
+      masukLayarPenuh();
       lanjutMuatSoalUjian(ujian);
     }
 
     async function lanjutMuatSoalUjian(ujian) {
       const res = await window.CBT_DB.getSoalUjian(ujian.id_ujian, currentUser.id_siswa);
-      if (res.error) return tampilPesan(res.message, 'error');
+      if (res.error) {
+        keluarLayarPenuh();
+        return tampilPesan(res.message, 'error');
+      }
       activeUjianId = ujian.id_ujian;
       soalList = res.soal;
       currentIndex = 0;
@@ -2830,26 +2835,126 @@
     function tutupHalamanHasil() { muatDaftarUjianSiswa(); showView('view-siswa-lobi'); }
 
     let sedangDalamUjian = false;
-    function aktifkanModePengawas() { sedangDalamUjian = true; }
-    function matikanModePengawas() { sedangDalamUjian = false; document.getElementById('modal-peringatan-cbt').classList.add('hidden-view'); }
-    function tutupModalPeringatan() { document.getElementById('modal-peringatan-cbt').classList.add('hidden-view'); }
+    let jumlahPelanggaran = 0;
+    const BATAS_PELANGGARAN = 2;
+    let jedaDeteksiPelanggaran = false;
+
+    function masukLayarPenuh() {
+      try {
+        const elem = document.documentElement;
+        if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+          if (elem.requestFullscreen) {
+            elem.requestFullscreen().catch(() => {});
+          } else if (elem.webkitRequestFullscreen) {
+            elem.webkitRequestFullscreen();
+          }
+        }
+      } catch (err) {}
+    }
+
+    function keluarLayarPenuh() {
+      try {
+        if (document.fullscreenElement || document.webkitFullscreenElement) {
+          if (document.exitFullscreen) {
+            document.exitFullscreen().catch(() => {});
+          } else if (document.webkitExitFullscreen) {
+            document.webkitExitFullscreen();
+          }
+        }
+      } catch (err) {}
+    }
+
+    function catatPelanggaranUjian(alasan) {
+      if (!sedangDalamUjian || jedaDeteksiPelanggaran) return;
+      jedaDeteksiPelanggaran = true;
+      setTimeout(() => { jedaDeteksiPelanggaran = false; }, 1500);
+
+      jumlahPelanggaran++;
+      if (window.CBT_DB && activeUjianId && currentUser) {
+        window.CBT_DB.laporPelanggaranSiswa(activeUjianId, currentUser.id_siswa, jumlahPelanggaran, alasan).catch(() => {});
+      }
+
+      if (jumlahPelanggaran >= BATAS_PELANGGARAN) {
+        document.getElementById('modal-peringatan-cbt').classList.add('hidden-view');
+        tampilPesan(
+          `Batas pelanggaran tercapai (${jumlahPelanggaran}/${BATAS_PELANGGARAN}): ${alasan}.\nUjian Anda otomatis dikumpulkan sekarang.`,
+          'error',
+          'Ujian Dihentikan Otomatis',
+          () => kirimJawabanKeServer()
+        );
+        return;
+      }
+
+      document.getElementById('modal-peringatan-hitungan').innerText = `Pelanggaran ${jumlahPelanggaran} dari ${BATAS_PELANGGARAN}`;
+      document.getElementById('modal-peringatan-pesan').innerText = `Terdeteksi: ${alasan}. Harap tetap berada di layar penuh ujian!`;
+      document.getElementById('modal-peringatan-cbt').classList.remove('hidden-view');
+    }
+
+    function aktifkanModePengawas() {
+      sedangDalamUjian = true;
+      jumlahPelanggaran = 0;
+      masukLayarPenuh();
+    }
+
+    function matikanModePengawas() {
+      sedangDalamUjian = false;
+      document.getElementById('modal-peringatan-cbt').classList.add('hidden-view');
+      keluarLayarPenuh();
+    }
+
+    function tutupModalPeringatan() {
+      document.getElementById('modal-peringatan-cbt').classList.add('hidden-view');
+      masukLayarPenuh();
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (sedangDalamUjian && document.hidden) {
+        catatPelanggaranUjian('Meninggalkan tab / membuka aplikasi lain');
+      }
+    });
+
+    document.addEventListener('fullscreenchange', () => {
+      if (sedangDalamUjian && !document.fullscreenElement) {
+        catatPelanggaranUjian('Keluar dari mode layar penuh (Fullscreen)');
+      }
+    });
+
+    document.addEventListener('contextmenu', (e) => {
+      if (sedangDalamUjian) e.preventDefault();
+    });
 
     function tambahBarisJodoh(nilaiKiri = '', nilaiKanan = '') {
       const container = document.getElementById('container-baris-jodoh');
-      const nomor = container.children.length + 1;
-      const baris = document.createElement('div');
-      baris.className = 'baris-jodoh grid grid-cols-1 md:grid-cols-[1fr_1fr_auto] gap-2 items-center';
-      baris.innerHTML = `
-        <input type="text" class="jodoh-kiri border p-2 rounded bg-white text-sm" placeholder="Pernyataan ${nomor} (Kiri)" value="${nilaiKiri}">
-        <input type="text" class="jodoh-kanan border p-2 rounded bg-white text-sm" placeholder="Pasangan Benar ${nomor} (Kanan)" value="${nilaiKanan}">
-        <button type="button" onclick="this.closest('.baris-jodoh').remove()" class="bg-red-100 text-red-700 font-bold text-xs px-2.5 py-2 rounded">✕</button>`;
-      container.appendChild(baris);
+      if (!container) return;
+
+      const div = document.createElement('div');
+      div.className = 'baris-jodoh grid grid-cols-1 md:grid-cols-12 gap-2 items-center bg-white p-2.5 rounded-lg border border-slate-200';
+      div.innerHTML = `
+        <div class="md:col-span-5">
+          <input type="text" value="${String(nilaiKiri).replace(/"/g, '&quot;')}" placeholder="Premis / Pernyataan Kiri" class="jodoh-kiri w-full border p-2 rounded text-sm">
+        </div>
+        <div class="md:col-span-1 text-center font-bold text-slate-400">➔</div>
+        <div class="md:col-span-5">
+          <input type="text" value="${String(nilaiKanan).replace(/"/g, '&quot;')}" placeholder="Pasangan Jawaban Benar" class="jodoh-kanan w-full border p-2 rounded text-sm">
+        </div>
+        <div class="md:col-span-1 text-right">
+          <button type="button" onclick="this.closest('.baris-jodoh').remove()" class="bg-red-100 hover:bg-red-200 text-red-700 font-bold px-2.5 py-1.5 rounded text-xs" title="Hapus Baris">
+            ✕
+          </button>
+        </div>
+      `;
+      container.appendChild(div);
     }
 
-    function resetBarisJodoh(jumlahDefault = 3) {
+    function resetBarisJodoh(jumlah = 3) {
       const container = document.getElementById('container-baris-jodoh');
+      if (!container) return;
       container.innerHTML = '';
-      for (let i = 0; i < jumlahDefault; i++) tambahBarisJodoh();
+      for (let i = 0; i < jumlah; i++) {
+        tambahBarisJodoh();
+      }
+      const pengecoh = document.getElementById('jodoh-pengecoh');
+      if (pengecoh) pengecoh.value = '';
     }
   </script>
 </body>
