@@ -1578,27 +1578,49 @@
 
         async getDaftarSiswa(idGuruPeminta) {
           if (!(await isAdminGuru(idGuruPeminta))) return [];
+          const dirSnap = await getDoc(doc(db, "direktori_siswa", "semua"));
+          if (dirSnap.exists() && Array.isArray(dirSnap.data().daftar)) {
+            return dirSnap.data().daftar;
+          }
           const snap = await getDocs(collection(db, "siswa"));
-          return snap.docs.map(d => ({ id_siswa: d.id, ...d.data() }));
+          const list = snap.docs.map(d => ({ id_siswa: d.id, ...d.data() }));
+          if (list.length > 0) {
+            await setDoc(doc(db, "direktori_siswa", "semua"), { daftar: list }, { merge: true });
+          }
+          return list;
         },
 
         async tambahSiswaBaru(data, idGuruPeminta) {
           if (!(await isAdminGuru(idGuruPeminta))) return { success: false, message: "Akses ditolak: Khusus ADMIN." };
           const nisn = String(data.nisn).trim();
+          const dirRef = doc(db, "direktori_siswa", "semua");
+          const dirSnap = await getDoc(dirRef);
+          const daftar = dirSnap.exists() ? (dirSnap.data().daftar || []) : [];
+
+          if (daftar.some(s => String(s.nisn).trim() === nisn)) {
+            return { success: false, message: `Gagal: NISN ${nisn} sudah terdaftar!` };
+          }
           const dup = await getDocs(query(collection(db, "siswa"), where("nisn", "==", nisn)));
           if (!dup.empty) return { success: false, message: `Gagal: NISN ${nisn} sudah terdaftar!` };
+
           const idSiswa = "S-" + Date.now().toString().slice(-6);
-          await setDoc(doc(db, "siswa", idSiswa), {
+          const siswaBaru = {
             id_siswa: idSiswa, nisn, password: String(data.password).trim(),
             nama_lengkap: String(data.nama_lengkap).trim(), kelas: String(data.kelas).trim().toUpperCase(), status: "AKTIF"
-          });
+          };
+          await setDoc(doc(db, "siswa", idSiswa), siswaBaru);
+          daftar.push(siswaBaru);
+          await setDoc(dirRef, { daftar }, { merge: true });
           return { success: true, message: `Akun siswa ${data.nama_lengkap} berhasil ditambahkan!` };
         },
 
         async importSiswaMassal(daftarSiswa, idGuruPeminta) {
           if (!(await isAdminGuru(idGuruPeminta))) return { success: false, message: "Akses ditolak: Khusus ADMIN." };
-          const existingSnap = await getDocs(collection(db, "siswa"));
-          const existingNisn = new Set(existingSnap.docs.map(d => String(d.data().nisn || "").trim()));
+          const dirRef = doc(db, "direktori_siswa", "semua");
+          const dirSnap = await getDoc(dirRef);
+          const existingList = dirSnap.exists() ? (dirSnap.data().daftar || []) : [];
+          const existingNisn = new Set(existingList.map(s => String(s.nisn || "").trim()));
+
           const batch = writeBatch(db);
           let count = 0, duplikat = 0;
           daftarSiswa.forEach((item, idx) => {
@@ -1608,27 +1630,48 @@
             if (existingNisn.has(nisn)) { duplikat++; return; }
             existingNisn.add(nisn);
             const idSiswa = "S-" + (Date.now() + idx).toString().slice(-6) + "-" + idx;
-            batch.set(doc(db, "siswa", idSiswa), { id_siswa: idSiswa, nisn, password, nama_lengkap: nama, kelas, status: "AKTIF" });
+            const objSiswa = { id_siswa: idSiswa, nisn, password, nama_lengkap: nama, kelas, status: "AKTIF" };
+            batch.set(doc(db, "siswa", idSiswa), objSiswa);
+            existingList.push(objSiswa);
             count++;
           });
-          if (count > 0) await batch.commit();
+          if (count > 0) {
+            await batch.commit();
+            await setDoc(dirRef, { daftar: existingList }, { merge: true });
+          }
           return { success: true, message: `Berhasil mengimpor ${count} akun siswa!${duplikat > 0 ? ` (${duplikat} duplikat dilewati)` : ""}` };
         },
 
         async updateSiswaAdmin(data, idGuruPeminta) {
           if (!(await isAdminGuru(idGuruPeminta))) return { success: false, message: "Akses ditolak: Khusus ADMIN." };
+          const idS = String(data.id_siswa).trim();
           const payload = {
             nisn: String(data.nisn).trim(), nama_lengkap: String(data.nama_lengkap).trim(),
             kelas: String(data.kelas).trim().toUpperCase(), status: String(data.status || "AKTIF").trim().toUpperCase()
           };
           if (data.password && String(data.password).trim() !== "") payload.password = String(data.password).trim();
-          await updateDoc(doc(db, "siswa", String(data.id_siswa).trim()), payload);
+          await updateDoc(doc(db, "siswa", idS), payload);
+
+          const dirRef = doc(db, "direktori_siswa", "semua");
+          const dirSnap = await getDoc(dirRef);
+          if (dirSnap.exists()) {
+            const daftar = (dirSnap.data().daftar || []).map(s => s.id_siswa === idS ? { ...s, ...payload } : s);
+            await setDoc(dirRef, { daftar }, { merge: true });
+          }
           return { success: true, message: "Data siswa berhasil diperbarui!" };
         },
 
         async hapusSiswaAdmin(idSiswa, idGuruPeminta) {
           if (!(await isAdminGuru(idGuruPeminta))) return { success: false, message: "Akses ditolak: Khusus ADMIN." };
-          await deleteDoc(doc(db, "siswa", String(idSiswa).trim()));
+          const idS = String(idSiswa).trim();
+          await deleteDoc(doc(db, "siswa", idS));
+
+          const dirRef = doc(db, "direktori_siswa", "semua");
+          const dirSnap = await getDoc(dirRef);
+          if (dirSnap.exists()) {
+            const daftar = (dirSnap.data().daftar || []).filter(s => s.id_siswa !== idS);
+            await setDoc(dirRef, { daftar }, { merge: true });
+          }
           return { success: true, message: "Akun siswa berhasil dihapus!" };
         },
 
@@ -1804,11 +1847,21 @@
           const jadwalSnap = await getDoc(doc(db, "jadwal", idU));
           if (!jadwalSnap.exists()) return [];
           const targetKelas = String(jadwalSnap.data().target_kelas || "").split(",").map(k => k.trim().toUpperCase()).filter(Boolean);
-          const siswaSnap = await getDocs(query(collection(db, "siswa"), where("status", "==", "AKTIF")));
+
+          // 1 READ UNTUK SELURUH DAFTAR SISWA DARI DOKUMEN GABUNGAN
+          const dirSnap = await getDoc(doc(db, "direktori_siswa", "semua"));
+          let semuaSiswa = [];
+          if (dirSnap.exists() && Array.isArray(dirSnap.data().daftar)) {
+            semuaSiswa = dirSnap.data().daftar;
+          } else {
+            const siswaSnap = await getDocs(query(collection(db, "siswa"), where("status", "==", "AKTIF")));
+            semuaSiswa = siswaSnap.docs.map(d => ({ id_siswa: d.id, ...d.data() }));
+          }
+
           const monSnap = await getDoc(doc(db, "monitoring", idU));
           const monMap = monSnap.exists() ? (monSnap.data().siswa || {}) : {};
-          return siswaSnap.docs.map(d => ({ id_siswa: d.id, ...d.data() }))
-            .filter(s => targetKelas.includes(String(s.kelas || "").trim().toUpperCase()))
+          return semuaSiswa
+            .filter(s => String(s.status || "AKTIF").toUpperCase() === "AKTIF" && targetKelas.includes(String(s.kelas || "").trim().toUpperCase()))
             .map(s => {
               const log = monMap[s.id_siswa];
               let statusPengerjaan = "BELUM", keterangan = "Belum membuka ujian";
@@ -2983,6 +3036,696 @@
 
     function tutupHalamanHasil() { muatDaftarUjianSiswa(); showView('view-siswa-lobi'); }
 
+    // =========================================================================
+    // LOBI UJIAN SISWA, TOKEN & PENGERJAAN SOAL CBT
+    // =========================================================================
+    let ujianTertundaToken = null;
+    let daftarUjianSiswaCache = [];
+
+    async function muatDaftarUjianSiswa() {
+      const container = document.getElementById('list-ujian-aktif');
+      container.innerHTML = '<div class="col-span-full text-center py-8 text-slate-500 text-sm">Memuat jadwal ujian kelasmu...</div>';
+      try {
+        const list = await window.CBT_DB.getUjianAktifSiswa(currentUser.kelas, currentUser.id_siswa);
+        daftarUjianSiswaCache = list || [];
+
+        if (daftarUjianSiswaCache.length === 0) {
+          container.innerHTML = `
+            <div class="col-span-full bg-white p-8 rounded-2xl shadow text-center space-y-2 border border-slate-100">
+              <div class="text-4xl">📭</div>
+              <h3 class="font-bold text-slate-800">Belum Ada Ujian Aktif</h3>
+              <p class="text-xs text-slate-500">Tidak ada jadwal ujian yang sedang berlangsung untuk kelas <b>${currentUser.kelas}</b> saat ini.</p>
+            </div>`;
+          return;
+        }
+
+        container.innerHTML = daftarUjianSiswaCache.map(u => {
+          const sudah = u.sudah_dikerjakan;
+          return `
+            <div class="bg-white p-5 rounded-2xl shadow border ${sudah ? 'border-emerald-200 bg-emerald-50/20' : 'border-slate-100'} flex flex-col justify-between gap-4">
+              <div class="space-y-2">
+                <div class="flex justify-between items-start gap-2">
+                  <span class="text-xs font-bold uppercase px-2.5 py-1 rounded-lg bg-sky-100 text-sky-800">${u.mapel}</span>
+                  <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full ${sudah ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
+                    ${sudah ? '✓ Sudah Dikerjakan' : '● Berlangsung'}
+                  </span>
+                </div>
+                <h3 class="font-bold text-lg text-slate-800 leading-snug">${u.judul_ujian}</h3>
+                <div class="text-xs text-slate-500 space-y-1 pt-1">
+                  <div>⏱️ Durasi: <b>${u.durasi_menit || 60} Menit</b></div>
+                  <div>📅 Batas: <b>${formatWaktuSingkat(u.waktu_selesai)}</b></div>
+                  ${u.token ? '<div>🔑 Memerlukan Token Pengawas</div>' : ''}
+                </div>
+              </div>
+              <div>
+                ${sudah
+                  ? `<div class="w-full py-2.5 px-4 rounded-xl bg-emerald-100 text-emerald-900 font-bold text-center text-sm">
+                       Nilai Tersimpan: ${u.nilai_tersimpan ?? '-'}
+                     </div>`
+                  : `<button onclick="persiapanMulaiUjian('${u.id_ujian}')" class="w-full bg-sky-600 hover:bg-sky-700 text-white font-bold py-2.5 px-4 rounded-xl shadow transition text-sm">
+                       Kerjakan Ujian &rarr;
+                     </button>`}
+              </div>
+            </div>`;
+        }).join('');
+      } catch (err) {
+        container.innerHTML = `<div class="col-span-full bg-red-50 text-red-700 p-4 rounded-xl text-sm">Gagal memuat ujian: ${err.message}</div>`;
+      }
+    }
+
+    function persiapanMulaiUjian(idUjian) {
+      const ujian = daftarUjianSiswaCache.find(u => u.id_ujian === idUjian);
+      if (!ujian) return;
+
+      if (ujian.token && String(ujian.token).trim() !== '') {
+        ujianTertundaToken = ujian;
+        document.getElementById('modal-token-pesan').innerText = `Masukkan Token Ujian untuk "${ujian.judul_ujian}":`;
+        document.getElementById('modal-token-input').value = '';
+        document.getElementById('modal-token-cbt').classList.remove('hidden-view');
+        setTimeout(() => document.getElementById('modal-token-input').focus(), 100);
+      } else {
+        tampilKonfirmasi(
+          `Kamu akan memulai ujian "${ujian.judul_ujian}" dengan durasi ${ujian.durasi_menit || 60} menit.\n\nUjian berjalan dalam mode Layar Penuh (Fullscreen). Jangan berpindah tab atau keluar aplikasi!`,
+          'Mulai Ujian Sekarang?',
+          'Ya, Mulai Ujian',
+          () => eksekusiMulaiUjian(ujian)
+        );
+      }
+    }
+
+    function tutupModalToken() {
+      ujianTertundaToken = null;
+      document.getElementById('modal-token-cbt').classList.add('hidden-view');
+    }
+
+    function prosesVerifikasiToken(e) {
+      e.preventDefault();
+      if (!ujianTertundaToken) return;
+      const inputToken = document.getElementById('modal-token-input').value.trim().toUpperCase();
+      const tokenAsli = String(ujianTertundaToken.token || '').trim().toUpperCase();
+      if (inputToken !== tokenAsli) {
+        return tampilPesan('Token ujian tidak sesuai! Periksa kembali token dari pengawas.', 'error', 'Token Salah');
+      }
+      const ujian = ujianTertundaToken;
+      tutupModalToken();
+      eksekusiMulaiUjian(ujian);
+    }
+
+    async function eksekusiMulaiUjian(ujian) {
+      showLoading(true);
+      try {
+        const res = await window.CBT_DB.getSoalUjian(ujian.id_ujian, currentUser.id_siswa);
+        showLoading(false);
+
+        if (res.error) {
+          return tampilPesan(res.message, 'error', 'Tidak Dapat Membuka Ujian');
+        }
+        if (!res.soal || res.soal.length === 0) {
+          return tampilPesan('Paket ujian ini belum memiliki butir soal. Hubungi guru mata pelajaran.', 'peringatan', 'Soal Kosong');
+        }
+
+        activeUjianId = ujian.id_ujian;
+        soalList = ujian.acak_soal ? [...res.soal].sort(() => Math.random() - 0.5) : res.soal;
+        currentIndex = 0;
+        jawabanSiswa = {};
+
+        document.getElementById('cbt-judul').innerText = `${ujian.mapel} - ${ujian.judul_ujian}`;
+        aktifkanModePengawas();
+        showView('view-ujian-cbt');
+        tampilkanSoal(0);
+
+        const sisaWaktuSelesai = ujian.waktu_selesai ? Math.floor((new Date(ujian.waktu_selesai).getTime() - Date.now()) / 1000) : 999999;
+        const detikDurasi = Math.min((Number(ujian.durasi_menit) || 60) * 60, Math.max(60, sisaWaktuSelesai));
+        mulaiTimer(detikDurasi);
+      } catch (err) {
+        showLoading(false);
+        tampilPesan('Gagal memuat soal ujian: ' + err.message, 'error');
+      }
+    }
+
+    function tampilkanSoal(idx) {
+      if (idx < 0 || idx >= soalList.length) return;
+      currentIndex = idx;
+      const s = soalList[idx];
+
+      document.getElementById('cbt-nomor-info').innerText = `Soal ${idx + 1} dari ${soalList.length}`;
+      const labelTipe = {
+        PG: 'Pilihan Ganda',
+        PG_KOMPLEKS: 'Pilihan Ganda Kompleks (Bisa >1 Jawaban)',
+        MENJODOHKAN: 'Menjodohkan',
+        ESAI: 'Esai / Uraian'
+      };
+      document.getElementById('cbt-tipe-badge').innerText = labelTipe[s.tipe_soal] || s.tipe_soal;
+      document.getElementById('cbt-pertanyaan').innerText = s.pertanyaan;
+
+      const imgBox = document.getElementById('cbt-gambar-container');
+      const imgEl = document.getElementById('cbt-gambar');
+      if (s.url_gambar && s.url_gambar.trim() !== '') {
+        imgEl.src = konversiLinkDrive(s.url_gambar.trim());
+        imgBox.classList.remove('hidden-view');
+      } else {
+        imgEl.src = '';
+        imgBox.classList.add('hidden-view');
+      }
+
+      const opsiContainer = document.getElementById('cbt-opsi-container');
+      const jwbSaatIni = jawabanSiswa[s.id_soal];
+      const opsi = s.data_opsi || {};
+
+      if (s.tipe_soal === 'PG') {
+        opsiContainer.innerHTML = ['A', 'B', 'C', 'D', 'E']
+          .filter(h => opsi[h] !== undefined && String(opsi[h]).trim() !== '')
+          .map(h => {
+            const terpilih = jwbSaatIni === h;
+            return `
+              <button type="button" onclick="simpanJawabanLokal('${s.id_soal}', '${h}')"
+                class="w-full text-left p-3.5 rounded-xl border-2 transition flex items-center gap-3 ${terpilih ? 'border-sky-600 bg-sky-50 text-sky-950 font-semibold' : 'border-slate-200 hover:border-sky-300 bg-white'}">
+                <span class="w-8 h-8 shrink-0 rounded-lg flex items-center justify-center font-bold text-sm ${terpilih ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-700'}">${h}</span>
+                <span class="text-sm sm:text-base">${opsi[h]}</span>
+              </button>`;
+          }).join('');
+      } else if (s.tipe_soal === 'PG_KOMPLEKS') {
+        const arrTerpilih = Array.isArray(jwbSaatIni) ? jwbSaatIni : [];
+        opsiContainer.innerHTML = ['A', 'B', 'C', 'D', 'E']
+          .filter(h => opsi[h] !== undefined && String(opsi[h]).trim() !== '')
+          .map(h => {
+            const terpilih = arrTerpilih.includes(h);
+            return `
+              <button type="button" onclick="toggleCheckboxJawaban('${s.id_soal}', '${h}')"
+                class="w-full text-left p-3.5 rounded-xl border-2 transition flex items-center gap-3 ${terpilih ? 'border-sky-600 bg-sky-50 text-sky-950 font-semibold' : 'border-slate-200 hover:border-sky-300 bg-white'}">
+                <span class="w-6 h-6 shrink-0 rounded flex items-center justify-center font-bold text-xs border ${terpilih ? 'bg-sky-600 border-sky-600 text-white' : 'bg-white border-slate-400 text-transparent'}">✓</span>
+                <span class="font-bold text-sm text-slate-500">${h}.</span>
+                <span class="text-sm sm:text-base">${opsi[h]}</span>
+              </button>`;
+          }).join('');
+      } else if (s.tipe_soal === 'MENJODOHKAN') {
+        const listKiri = opsi.kiri || [];
+        const listKanan = opsi.kanan || [];
+        const mapJwb = (jwbSaatIni && typeof jwbSaatIni === 'object') ? jwbSaatIni : {};
+        opsiContainer.innerHTML = listKiri.map(k => {
+          const valTerpilih = mapJwb[k] || '';
+          const escapedK = k.replace(/'/g, "\\'").replace(/"/g, '&quot;');
+          return `
+            <div class="p-3.5 rounded-xl border border-slate-200 bg-slate-50 grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+              <div class="md:col-span-6 font-medium text-sm text-slate-800">${k}</div>
+              <div class="md:col-span-6">
+                <select onchange="simpanJodohJawaban('${s.id_soal}', '${escapedK}', this.value)"
+                        class="w-full border-2 border-slate-300 rounded-lg p-2 bg-white text-sm font-semibold focus:border-sky-600 outline-none">
+                  <option value="">-- Pilih Pasangan --</option>
+                  ${listKanan.map(kn => `<option value="${kn.replace(/"/g, '&quot;')}" ${valTerpilih === kn ? 'selected' : ''}>${kn}</option>`).join('')}
+                </select>
+              </div>
+            </div>`;
+        }).join('');
+      } else if (s.tipe_soal === 'ESAI') {
+        const teksJwb = typeof jwbSaatIni === 'string' ? jwbSaatIni : '';
+        opsiContainer.innerHTML = `
+          <textarea rows="5" oninput="simpanJawabanLokal('${s.id_soal}', this.value)"
+                    placeholder="Ketik jawaban uraianmu di sini..."
+                    class="w-full border-2 border-slate-300 rounded-xl p-3.5 text-sm focus:border-sky-600 outline-none">${teksJwb}</textarea>`;
+      }
+
+      document.getElementById('btn-prev').disabled = idx === 0;
+      document.getElementById('btn-prev').classList.toggle('opacity-40', idx === 0);
+      document.getElementById('btn-next').innerHTML = idx === soalList.length - 1 ? 'Selesai & Kumpulkan ✓' : 'Selanjutnya &rarr;';
+      renderNavigasiNomor();
+    }
+
+    // =========================================================================
+    // REKAP NILAI, KOREKSI ESAI, RINCIAN NOMOR & MONITORING GURU
+    // =========================================================================
+    async function muatRekapNilaiGuru() {
+      const idUjian = document.getElementById('g-select-rekap-ujian').value;
+      const tbody = document.getElementById('tbody-rekap-nilai');
+      const statsBar = document.getElementById('rekap-stats-bar');
+      document.getElementById('panel-koreksi-esai').classList.add('hidden-view');
+      document.getElementById('panel-rincian-jawaban').classList.add('hidden-view');
+
+      if (!idUjian) {
+        statsBar.classList.add('hidden-view');
+        tbody.innerHTML = '<tr><td colspan="7" class="p-4 text-center text-slate-400">Pilih paket ujian di atas untuk melihat rekap nilai siswa.</td></tr>';
+        return;
+      }
+
+      showLoading(true);
+      try {
+        const res = await window.CBT_DB.getRekapNilaiByUjian(idUjian);
+        cachedRekapHasil = res.hasil || [];
+        cachedSoalEsaiRekap = res.soalEsai || [];
+        cachedSemuaSoalRekap = res.semuaSoal || [];
+        renderTabelRekap();
+      } finally {
+        showLoading(false);
+      }
+    }
+
+    function refreshRekapNilaiGuru() {
+      muatRekapNilaiGuru();
+      muatMonitoringSiswa();
+    }
+
+    function renderTabelRekap() {
+      const tbody = document.getElementById('tbody-rekap-nilai');
+      const statsBar = document.getElementById('rekap-stats-bar');
+      const kataKunci = (document.getElementById('filter-rekap-siswa').value || '').toLowerCase().trim();
+
+      const filtered = cachedRekapHasil.filter(h =>
+        String(h.nama_siswa || '').toLowerCase().includes(kataKunci) ||
+        String(h.kelas || '').toLowerCase().includes(kataKunci)
+      );
+
+      if (cachedRekapHasil.length > 0) {
+        statsBar.classList.remove('hidden-view');
+        const total = cachedRekapHasil.length;
+        const sum = cachedRekapHasil.reduce((acc, h) => acc + (Number(h.nilai_akhir) || 0), 0);
+        const max = Math.max(...cachedRekapHasil.map(h => Number(h.nilai_akhir) || 0));
+        document.getElementById('stat-peserta').innerText = total;
+        document.getElementById('stat-rata').innerText = (sum / total).toFixed(1);
+        document.getElementById('stat-tertinggi').innerText = max;
+      } else {
+        statsBar.classList.add('hidden-view');
+      }
+
+      if (filtered.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="7" class="p-4 text-center text-slate-400">Belum ada data nilai siswa yang sesuai.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = filtered.map((h, idx) => {
+        const perluEsai = h.status_koreksi === 'MENUNGGU_KOREKSI_ESAI' || cachedSoalEsaiRekap.length > 0;
+        return `
+          <tr class="hover:bg-slate-50">
+            <td class="p-3">${idx + 1}</td>
+            <td class="p-3 font-bold text-slate-800">${h.nama_siswa}</td>
+            <td class="p-3">${h.kelas}</td>
+            <td class="p-3"><span class="text-emerald-700 font-bold">${h.jumlah_benar}</span> / <span class="text-red-600 font-bold">${h.jumlah_salah}</span></td>
+            <td class="p-3 font-extrabold text-sky-800 text-sm">${Number(h.nilai_akhir).toFixed(1)}</td>
+            <td class="p-3">
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${h.status_koreksi === 'SELESAI' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
+                ${h.status_koreksi === 'SELESAI' ? 'FINAL' : 'PERLU KOREKSI ESAI'}
+              </span>
+            </td>
+            <td class="p-3 flex flex-wrap gap-1.5">
+              <button onclick="bukaRincianJawaban('${h.id_hasil}')" class="bg-sky-100 hover:bg-sky-200 text-sky-800 font-bold px-2.5 py-1 rounded">Detail</button>
+              ${perluEsai ? `<button onclick="bukaKoreksiEsai('${h.id_hasil}')" class="bg-amber-500 hover:bg-amber-600 text-white font-bold px-2.5 py-1 rounded">Koreksi Esai</button>` : ''}
+              <button onclick="konfirmasiResetUjianSiswa('${h.id_hasil}', '${h.id_ujian}', '${h.id_siswa}', '${h.nama_siswa.replace(/'/g, "\\'")}')" class="bg-red-100 hover:bg-red-200 text-red-700 font-bold px-2.5 py-1 rounded">Reset</button>
+            </td>
+          </tr>`;
+      }).join('');
+    }
+
+    function bukaKoreksiEsai(idHasil) {
+      const h = cachedRekapHasil.find(item => item.id_hasil === idHasil);
+      if (!h) return;
+      activeKoreksiIdHasil = idHasil;
+      document.getElementById('esai-nama-siswa').innerText = `Koreksi Jawaban Esai: ${h.nama_siswa} (${h.kelas})`;
+      document.getElementById('input-skor-esai').value = '';
+
+      let jwbMap = {};
+      try { jwbMap = JSON.parse(h.jawaban_siswa || '{}'); } catch (e) {}
+
+      const listContainer = document.getElementById('esai-list-jawaban');
+      if (cachedSoalEsaiRekap.length === 0) {
+        listContainer.innerHTML = '<p class="text-slate-600">Tidak ada butir soal bertipe ESAI pada paket ini.</p>';
+      } else {
+        listContainer.innerHTML = cachedSoalEsaiRekap.map((s, idx) => `
+          <div class="bg-white p-3 rounded-lg border border-amber-200 space-y-1">
+            <div class="font-bold text-slate-800">Esai #${idx + 1} (Bobot Maks: ${s.bobot_nilai}): ${s.pertanyaan}</div>
+            <div class="p-2 bg-slate-50 rounded border text-slate-700 whitespace-pre-line">${jwbMap[s.id_soal] || '<i>(Tidak dijawab siswa)</i>'}</div>
+          </div>`).join('');
+      }
+      document.getElementById('panel-koreksi-esai').classList.remove('hidden-view');
+    }
+
+    async function prosesSimpanSkorEsai() {
+      if (!activeKoreksiIdHasil) return;
+      const skor = Number(document.getElementById('input-skor-esai').value);
+      if (isNaN(skor) || skor < 0) return tampilPesan('Masukkan angka skor esai yang valid!', 'error');
+
+      showLoading(true);
+      try {
+        const res = await window.CBT_DB.simpanNilaiEsaiGuru(activeKoreksiIdHasil, skor);
+        tampilPesan(res.message, 'sukses');
+        document.getElementById('panel-koreksi-esai').classList.add('hidden-view');
+        muatRekapNilaiGuru();
+      } finally {
+        showLoading(false);
+      }
+    }
+
+    function bukaRincianJawaban(idHasil) {
+      const h = cachedRekapHasil.find(item => item.id_hasil === idHasil);
+      if (!h) return;
+      let jwbMap = {};
+      try { jwbMap = JSON.parse(h.jawaban_siswa || '{}'); } catch (e) {}
+
+      document.getElementById('rincian-nama-siswa').innerText = `Rincian Jawaban: ${h.nama_siswa} (${h.kelas})`;
+      document.getElementById('rincian-ringkasan-nomor').innerText = `Benar: ${h.jumlah_benar} | Salah: ${h.jumlah_salah} | Total Skor: ${h.nilai_akhir}`;
+
+      document.getElementById('rincian-grid-nomor').innerHTML = cachedSemuaSoalRekap.map((s, idx) => {
+        const jwb = jwbMap[s.id_soal];
+        const jwbStr = jwb === undefined ? '<i>Kosong</i>' : (typeof jwb === 'object' ? JSON.stringify(jwb) : String(jwb));
+        const kunciStr = s.tipe_soal === 'ESAI' ? '<i>Manual</i>' : (typeof s.kunci_jawaban === 'object' ? JSON.stringify(s.kunci_jawaban) : String(s.kunci_jawaban));
+        return `
+          <div class="p-3 bg-white rounded-lg border border-slate-200 space-y-1">
+            <div class="flex justify-between font-bold text-slate-700">
+              <span>No. ${idx + 1} (${s.tipe_soal})</span>
+              <span class="text-sky-700">Bobot: ${s.bobot_nilai}</span>
+            </div>
+            <div class="text-slate-600 line-clamp-2">${s.pertanyaan}</div>
+            <div class="pt-1 text-[11px]">
+              <div><b>Jawaban Siswa:</b> <span class="text-blue-700">${jwbStr}</span></div>
+              <div><b>Kunci Jawaban:</b> <span class="text-emerald-700">${kunciStr}</span></div>
+            </div>
+          </div>`;
+      }).join('');
+
+      document.getElementById('panel-rincian-jawaban').classList.remove('hidden-view');
+    }
+
+    function konfirmasiResetUjianSiswa(idHasil, idUjian, idSiswa, namaSiswa) {
+      tampilKonfirmasi(
+        `Reset hasil ujian milik "${namaSiswa}"?\n\nData nilai sebelumnya akan dihapus dan siswa dapat mengerjakan ujian ini dari awal.`,
+        'Reset Ujian Siswa?',
+        'Ya, Reset Ujian',
+        async () => {
+          showLoading(true);
+          try {
+            const res = await window.CBT_DB.resetUjianSiswa(idHasil, idUjian, idSiswa);
+            tampilPesan(res.message, 'sukses');
+            refreshRekapNilaiGuru();
+          } finally {
+            showLoading(false);
+          }
+        }
+      );
+    }
+
+    function downloadRekapCSV() {
+      if (cachedRekapHasil.length === 0) return tampilPesan('Tidak ada data nilai untuk diunduh!', 'peringatan');
+      const rows = [['No', 'Nama Siswa', 'Kelas', 'Benar', 'Salah', 'Skor Akhir', 'Status Koreksi']];
+      cachedRekapHasil.forEach((h, i) => {
+        rows.push([i + 1, `"${h.nama_siswa}"`, h.kelas, h.jumlah_benar, h.jumlah_salah, h.nilai_akhir, h.status_koreksi]);
+      });
+      const csvContent = 'data:text/csv;charset=utf-8,' + rows.map(e => e.join(',')).join('\n');
+      const link = document.createElement('a');
+      link.setAttribute('href', encodeURI(csvContent));
+      link.setAttribute('download', `Rekap_Nilai_CBT_${Date.now()}.csv`);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
+
+    async function muatMonitoringSiswa() {
+      const idUjian = document.getElementById('g-select-rekap-ujian').value;
+      const panel = document.getElementById('panel-monitoring-siswa');
+      if (!idUjian) {
+        panel.classList.add('hidden-view');
+        return;
+      }
+      panel.classList.remove('hidden-view');
+      cachedMonitoringSiswa = await window.CBT_DB.getMonitoringSiswaUjian(idUjian);
+
+      const kelasUnik = [...new Set(cachedMonitoringSiswa.map(s => s.kelas))].sort();
+      const selectKelas = document.getElementById('filter-kelas-monitoring');
+      const prevKelas = selectKelas.value;
+      selectKelas.innerHTML = '<option value="SEMUA">Semua Kelas</option>' + kelasUnik.map(k => `<option value="${k}">Kelas ${k}</option>`).join('');
+      if (kelasUnik.includes(prevKelas)) selectKelas.value = prevKelas;
+
+      renderTabelMonitoring();
+    }
+
+    function renderTabelMonitoring() {
+      const tbody = document.getElementById('tbody-monitoring-siswa');
+      const filterKelas = document.getElementById('filter-kelas-monitoring').value;
+      const filterStatus = document.getElementById('filter-status-monitoring').value;
+      const kataKunci = (document.getElementById('filter-rekap-siswa').value || '').toLowerCase().trim();
+
+      document.getElementById('mon-jml-sedang').innerText = cachedMonitoringSiswa.filter(s => s.status_pengerjaan === 'SEDANG').length;
+      document.getElementById('mon-jml-belum').innerText = cachedMonitoringSiswa.filter(s => s.status_pengerjaan === 'BELUM').length;
+      document.getElementById('mon-jml-selesai').innerText = cachedMonitoringSiswa.filter(s => s.status_pengerjaan === 'SELESAI').length;
+
+      const filtered = cachedMonitoringSiswa.filter(s => {
+        if (filterKelas !== 'SEMUA' && s.kelas !== filterKelas) return false;
+        if (filterStatus === 'PELANGGARAN' && (s.jumlah_pelanggaran || 0) === 0) return false;
+        if (['SEDANG', 'BELUM', 'SELESAI'].includes(filterStatus) && s.status_pengerjaan !== filterStatus) return false;
+        if (kataKunci && !String(s.nama_lengkap || '').toLowerCase().includes(kataKunci) && !String(s.kelas || '').toLowerCase().includes(kataKunci)) return false;
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6" class="p-4 text-center text-slate-400">Tidak ada siswa yang sesuai dengan filter monitoring.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = filtered.map((s, idx) => {
+        const badgeStatus = s.status_pengerjaan === 'SELESAI'
+          ? 'bg-emerald-100 text-emerald-800'
+          : (s.status_pengerjaan === 'SEDANG' ? 'bg-blue-100 text-blue-800' : 'bg-red-100 text-red-800');
+        return `
+          <tr class="hover:bg-slate-50">
+            <td class="p-2.5">${idx + 1}</td>
+            <td class="p-2.5 font-bold text-slate-800">${s.nama_lengkap}</td>
+            <td class="p-2.5">${s.kelas}</td>
+            <td class="p-2.5"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeStatus}">${s.status_pengerjaan}</span></td>
+            <td class="p-2.5 font-bold ${(s.jumlah_pelanggaran || 0) > 0 ? 'text-red-600' : 'text-slate-400'}">
+              ${(s.jumlah_pelanggaran || 0) > 0 ? `⚠️ ${s.jumlah_pelanggaran}x` : '0'}
+            </td>
+            <td class="p-2.5 text-slate-600">${s.catatan_pelanggaran ? `<span class="text-red-600 font-medium">${s.catatan_pelanggaran}</span>` : s.keterangan}</td>
+          </tr>`;
+      }).join('');
+    }
+
+    // =========================================================================
+    // MANAJEMEN AKUN SISWA & GURU (KHUSUS ROLE ADMIN)
+    // =========================================================================
+    async function muatInfoTotalSiswa() {
+      cachedDaftarSiswa = await window.CBT_DB.getDaftarSiswa(currentUser.id_guru);
+      renderTabelSiswa();
+    }
+
+    function renderTabelSiswa() {
+      const tbody = document.getElementById('tbody-daftar-siswa');
+      const info = document.getElementById('g-total-siswa-info');
+      const filter = (document.getElementById('filter-siswa').value || '').toLowerCase().trim();
+
+      const filtered = cachedDaftarSiswa.filter(s =>
+        String(s.nisn || '').toLowerCase().includes(filter) ||
+        String(s.nama_lengkap || '').toLowerCase().includes(filter) ||
+        String(s.kelas || '').toLowerCase().includes(filter)
+      );
+
+      info.innerText = `Daftar Siswa Terdaftar (${filtered.length} dari ${cachedDaftarSiswa.length})`;
+      if (filtered.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6" class="p-4 text-center text-slate-400">Belum ada data siswa.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = filtered.map((s, idx) => `
+        <tr class="hover:bg-slate-50">
+          <td class="p-3">${idx + 1}</td>
+          <td class="p-3 font-mono font-bold">${s.nisn}</td>
+          <td class="p-3 font-semibold text-slate-800">${s.nama_lengkap}</td>
+          <td class="p-3">${s.kelas}</td>
+          <td class="p-3"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${s.status === 'AKTIF' ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700'}">${s.status}</span></td>
+          <td class="p-3 flex gap-1.5">
+            <button onclick="bukaEditSiswa('${s.id_siswa}')" class="bg-sky-100 hover:bg-sky-200 text-sky-800 font-bold px-2.5 py-1 rounded">Edit</button>
+            <button onclick="hapusSiswaAdmin('${s.id_siswa}', '${s.nama_lengkap.replace(/'/g, "\\'")}')" class="bg-red-100 hover:bg-red-200 text-red-700 font-bold px-2.5 py-1 rounded">Hapus</button>
+          </td>
+        </tr>`).join('');
+    }
+
+    async function handleTambahSiswa(e) {
+      e.preventDefault();
+      showLoading(true);
+      try {
+        const res = await window.CBT_DB.tambahSiswaBaru({
+          nisn: document.getElementById('s-nisn').value.trim(),
+          password: document.getElementById('s-pass').value.trim(),
+          nama_lengkap: document.getElementById('s-nama').value.trim(),
+          kelas: document.getElementById('s-kelas').value.trim().toUpperCase()
+        }, currentUser.id_guru);
+        tampilPesan(res.message, res.success ? 'sukses' : 'error');
+        if (res.success) { e.target.reset(); muatInfoTotalSiswa(); }
+      } finally {
+        showLoading(false);
+      }
+    }
+
+    function bukaEditSiswa(idSiswa) {
+      const s = cachedDaftarSiswa.find(x => x.id_siswa === idSiswa);
+      if (!s) return;
+      document.getElementById('edit-s-id').value = s.id_siswa;
+      document.getElementById('edit-s-nisn').value = s.nisn;
+      document.getElementById('edit-s-pass').value = '';
+      document.getElementById('edit-s-nama').value = s.nama_lengkap;
+      document.getElementById('edit-s-kelas').value = s.kelas;
+      document.getElementById('edit-s-status').value = s.status || 'AKTIF';
+      document.getElementById('panel-edit-siswa').classList.remove('hidden-view');
+    }
+
+    async function handleUpdateSiswa(e) {
+      e.preventDefault();
+      showLoading(true);
+      try {
+        const res = await window.CBT_DB.updateSiswaAdmin({
+          id_siswa: document.getElementById('edit-s-id').value,
+          nisn: document.getElementById('edit-s-nisn').value.trim(),
+          password: document.getElementById('edit-s-pass').value.trim(),
+          nama_lengkap: document.getElementById('edit-s-nama').value.trim(),
+          kelas: document.getElementById('edit-s-kelas').value.trim().toUpperCase(),
+          status: document.getElementById('edit-s-status').value
+        }, currentUser.id_guru);
+        tampilPesan(res.message, res.success ? 'sukses' : 'error');
+        document.getElementById('panel-edit-siswa').classList.add('hidden-view');
+        muatInfoTotalSiswa();
+      } finally {
+        showLoading(false);
+      }
+    }
+
+    function hapusSiswaAdmin(idSiswa, nama) {
+      tampilKonfirmasi(`Hapus akun siswa "${nama}"?`, 'Hapus Siswa?', 'Ya, Hapus', async () => {
+        showLoading(true);
+        try {
+          const res = await window.CBT_DB.hapusSiswaAdmin(idSiswa, currentUser.id_guru);
+          tampilPesan(res.message, res.success ? 'sukses' : 'error');
+          muatInfoTotalSiswa();
+        } finally {
+          showLoading(false);
+        }
+      });
+    }
+
+    function downloadTemplateExcelSiswa() {
+      const ws = XLSX.utils.aoa_to_sheet([
+        ['nisn', 'password', 'nama_lengkap', 'kelas'],
+        ['0091234501', '12345', 'Ahmad Dahlan', '10A'],
+        ['0091234502', '12345', 'Siti Walidah', '10B']
+      ]);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Template_Siswa');
+      XLSX.writeFile(wb, 'Template_Import_Siswa_CBT.xlsx');
+    }
+
+    function prosesImportExcelSiswa() {
+      const fileInput = document.getElementById('file-import-siswa');
+      const file = fileInput.files[0];
+      if (!file) return tampilPesan('Pilih file Excel (.xlsx) daftar siswa terlebih dahulu!', 'error');
+
+      const reader = new FileReader();
+      reader.onload = async (e) => {
+        const wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array' });
+        const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '' });
+        rows.shift();
+        const parsed = rows.filter(r => r[0] && r[2]).map(c => ({
+          nisn: String(c[0]).trim(),
+          password: String(c[1] || c[0]).trim(),
+          nama_lengkap: String(c[2]).trim(),
+          kelas: String(c[3] || '').trim().toUpperCase()
+        }));
+
+        if (parsed.length === 0) return tampilPesan('Tidak ada baris siswa valid di dalam file Excel.', 'error');
+        showLoading(true);
+        try {
+          const res = await window.CBT_DB.importSiswaMassal(parsed, currentUser.id_guru);
+          fileInput.value = '';
+          tampilPesan(res.message, res.success ? 'sukses' : 'error');
+          muatInfoTotalSiswa();
+        } finally {
+          showLoading(false);
+        }
+      };
+      reader.readAsArrayBuffer(file);
+    }
+
+    async function muatDaftarGuru() {
+      cachedDaftarGuru = await window.CBT_DB.getDaftarGuruAdmin(currentUser.id_guru);
+      const tbody = document.getElementById('tbody-daftar-guru');
+      if (cachedDaftarGuru.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6" class="p-4 text-center text-slate-400">Belum ada data guru.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = cachedDaftarGuru.map((g, idx) => `
+        <tr class="hover:bg-slate-50">
+          <td class="p-3">${idx + 1}</td>
+          <td class="p-3 font-mono font-bold">${g.username}</td>
+          <td class="p-3 font-semibold text-slate-800">${g.nama_guru}</td>
+          <td class="p-3">${g.mapel}</td>
+          <td class="p-3"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${g.role === 'ADMIN' ? 'bg-amber-100 text-amber-800' : 'bg-sky-100 text-sky-800'}">${g.role}</span></td>
+          <td class="p-3 flex gap-1.5">
+            <button onclick="bukaEditGuru('${g.id_guru}')" class="bg-sky-100 hover:bg-sky-200 text-sky-800 font-bold px-2.5 py-1 rounded">Edit</button>
+            <button onclick="hapusGuruAdmin('${g.id_guru}', '${g.nama_guru.replace(/'/g, "\\'")}')" class="bg-red-100 hover:bg-red-200 text-red-700 font-bold px-2.5 py-1 rounded">Hapus</button>
+          </td>
+        </tr>`).join('');
+    }
+
+    async function handleTambahGuru(e) {
+      e.preventDefault();
+      showLoading(true);
+      try {
+        const res = await window.CBT_DB.tambahGuruBaru({
+          username: document.getElementById('gr-username').value.trim(),
+          password: document.getElementById('gr-pass').value.trim(),
+          nama_guru: document.getElementById('gr-nama').value.trim(),
+          mapel: document.getElementById('gr-mapel').value.trim(),
+          role: document.getElementById('gr-role').value
+        }, currentUser.id_guru);
+        tampilPesan(res.message, res.success ? 'sukses' : 'error');
+        if (res.success) { e.target.reset(); muatDaftarGuru(); }
+      } finally {
+        showLoading(false);
+      }
+    }
+
+    function bukaEditGuru(idGuru) {
+      const g = cachedDaftarGuru.find(x => x.id_guru === idGuru);
+      if (!g) return;
+      document.getElementById('edit-gr-id').value = g.id_guru;
+      document.getElementById('edit-gr-username').value = g.username;
+      document.getElementById('edit-gr-pass').value = '';
+      document.getElementById('edit-gr-nama').value = g.nama_guru;
+      document.getElementById('edit-gr-mapel').value = g.mapel;
+      document.getElementById('edit-gr-role').value = g.role || 'GURU';
+      document.getElementById('panel-edit-guru').classList.remove('hidden-view');
+    }
+
+    async function handleUpdateGuru(e) {
+      e.preventDefault();
+      showLoading(true);
+      try {
+        const res = await window.CBT_DB.updateGuruAdmin({
+          id_guru: document.getElementById('edit-gr-id').value,
+          username: document.getElementById('edit-gr-username').value.trim(),
+          password: document.getElementById('edit-gr-pass').value.trim(),
+          nama_guru: document.getElementById('edit-gr-nama').value.trim(),
+          mapel: document.getElementById('edit-gr-mapel').value.trim(),
+          role: document.getElementById('edit-gr-role').value
+        }, currentUser.id_guru);
+        tampilPesan(res.message, res.success ? 'sukses' : 'error');
+        document.getElementById('panel-edit-guru').classList.add('hidden-view');
+        muatDaftarGuru();
+      } finally {
+        showLoading(false);
+      }
+    }
+
+    function hapusGuruAdmin(idGuru, nama) {
+      tampilKonfirmasi(`Hapus akun guru "${nama}"?`, 'Hapus Guru?', 'Ya, Hapus', async () => {
+        showLoading(true);
+        try {
+          const res = await window.CBT_DB.hapusGuruAdmin(idGuru, currentUser.id_guru);
+          tampilPesan(res.message, res.success ? 'sukses' : 'error');
+          muatDaftarGuru();
+        } finally {
+          showLoading(false);
+        }
+      });
+    }
+
+    // =========================================================================
+    // MODE PENGAWAS & LAYAR PENUH (ANTI-CURANG)
+    // =========================================================================
     let sedangDalamUjian = false;
     let jumlahPelanggaran = 0;
     const BATAS_PELANGGARAN = 2;
