@@ -2009,6 +2009,8 @@
 
         currentRole = res.role;
         currentUser = res.user;
+		localStorage.setItem('cbt_smait_role', currentRole);
+        localStorage.setItem('cbt_smait_user', JSON.stringify(currentUser));
         aktifkanTampilanSetelahLogin();
       } catch (err) {
         showLoading(false);
@@ -2021,6 +2023,8 @@
         clearInterval(timerInterval);
         matikanModePengawas();
         currentUser = null;
+		localStorage.removeItem('cbt_smait_role');
+        localStorage.removeItem('cbt_smait_user');
         document.getElementById('navbar').classList.add('hidden-view');
         document.getElementById('login-password').value = '';
         showView('view-login');
@@ -2955,6 +2959,21 @@
       }
       const pengecoh = document.getElementById('jodoh-pengecoh');
       if (pengecoh) pengecoh.value = '';
+    }
+	  
+	  window.addEventListener('DOMContentLoaded', () => {
+      try {
+        const savedRole = localStorage.getItem('cbt_smait_role');
+        const savedUser = localStorage.getItem('cbt_smait_user');
+        if (savedRole && savedUser) {
+          currentRole = savedRole;
+          currentUser = JSON.parse(savedUser);
+          aktifkanTampilanSetelahLogin();
+        }
+      } catch (err) {
+        localStorage.removeItem('cbt_smait_role');
+        localStorage.removeItem('cbt_smait_user');
+      }
     }
   </script>
 </body>
